@@ -1,0 +1,6 @@
+requests
+pandas
+matplotlib
+scikit-learn
+streamlit
+jupyter
