@@ -1,0 +1,15 @@
+[project]
+name = "energy-price-forecaster"
+version = "1.0.0"
+description = "Forecasting German day-ahead electricity prices with SMARD.de data"
+requires-python = ">=3.10"
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+ignore = ["E402", "E702", "E741"]  # E402: matplotlib.use() must run before pyplot is imported
+
+[tool.ruff.lint.isort]
+known-first-party = ["src"]

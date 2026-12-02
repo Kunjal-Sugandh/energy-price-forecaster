@@ -1,0 +1,161 @@
+"""Step 3 of the pipeline: train and compare forecasting models.
+
+Run:  python -m src.train
+
+We compare 4 approaches on the last TEST_DAYS days (data the models never saw):
+1. Baseline "same hour yesterday"   - the simplest possible forecast
+2. Baseline "same hour last week"
+3. Linear regression (Ridge) with one-hot encoded hour/weekday/month + lags
+4. Gradient boosting (HistGradientBoostingRegressor)
+
+The model with the lowest MAE is retrained on ALL data and saved to models/.
+"""
+import json
+from datetime import timedelta
+
+import joblib
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.linear_model import Ridge
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+from src.config import FIGURES_DIR, METRICS_PATH, MODEL_PATH, TEST_DAYS
+from src.database import get_connection, load_hourly
+from src.features import (
+    CATEGORICAL_FEATURES,
+    FEATURES,
+    NUMERIC_FEATURES,
+    TARGET,
+    RelativeToYesterday,
+    add_features,
+)
+
+
+def build_dataset() -> pd.DataFrame:
+    conn = get_connection()
+    hourly = load_hourly(conn)
+    conn.close()
+    data = add_features(hourly)
+    return data.dropna(subset=FEATURES + [TARGET])
+
+
+def make_models() -> dict:
+    linear = Pipeline([
+        ("prep", ColumnTransformer([
+            ("categories", OneHotEncoder(handle_unknown="ignore"), CATEGORICAL_FEATURES),
+            ("numbers", StandardScaler(), NUMERIC_FEATURES),
+        ])),
+        ("model", Ridge(alpha=1.0)),
+    ])
+    boosting = HistGradientBoostingRegressor(
+        max_iter=400, learning_rate=0.05, max_leaf_nodes=31, random_state=42
+    )
+    # both models predict the difference to yesterday's average (see features.py)
+    return {"Linear regression": RelativeToYesterday(linear),
+            "Gradient boosting": RelativeToYesterday(boosting)}
+
+
+def cheapest_hour_hit_rate(test: pd.DataFrame, predicted: np.ndarray) -> float:
+    """Product metric: on what % of days is the hour we RECOMMEND (predicted cheapest)
+    really one of the 3 cheapest hours of that day?"""
+    d = test[[TARGET]].copy()
+    d["pred"] = predicted
+    hits = []
+    for _, day in d.groupby(d.index.date):
+        if len(day) < 23:
+            continue
+        recommended = day["pred"].idxmin()
+        hits.append(recommended in day[TARGET].nsmallest(3).index)
+    return float(np.mean(hits)) if hits else float("nan")
+
+
+def evaluate(name: str, test: pd.DataFrame, predicted) -> dict:
+    y = test[TARGET]
+    return {
+        "model": name,
+        "MAE": round(float(mean_absolute_error(y, predicted)), 2),
+        "bias": round(float(np.mean(predicted - y)), 2),   # < 0 means too low on average
+        "RMSE": round(float(np.sqrt(mean_squared_error(y, predicted))), 2),
+        "cheapest_hour_hit_rate": round(cheapest_hour_hit_rate(test, predicted), 3),
+    }
+
+
+def plot_test_period(test: pd.DataFrame, predictions: dict, best: str) -> None:
+    FIGURES_DIR.mkdir(parents=True, exist_ok=True)
+    frame = pd.DataFrame({
+        "actual": test[TARGET],
+        "best": predictions[best],
+        "baseline": predictions["Baseline: yesterday"],
+    }, index=test.index)
+    frame = frame[frame.index >= frame.index.max() - pd.Timedelta(days=14)]
+    # put every hour on the axis, so missing hours show up as GAPS, not straight lines
+    full = pd.date_range(frame.index.min(), frame.index.max(), freq="h")
+    frame = frame.reindex(full)
+    fig, ax = plt.subplots(figsize=(11, 4.5))
+    ax.plot(frame.index, frame["actual"], label="Actual", color="black", lw=1.5)
+    ax.plot(frame.index, frame["best"], label=f"{best} forecast", color="#2a9d8f")
+    ax.plot(frame.index, frame["baseline"], label="Baseline: yesterday",
+            color="#e76f51", alpha=0.6, ls="--")
+    ax.set(title="Forecast vs. actual - last 14 days of the test period", ylabel="EUR/MWh")
+    ax.legend(); ax.grid(alpha=0.3)
+    fig.tight_layout(); fig.savefig(FIGURES_DIR / "forecast_vs_actual.png", dpi=120); plt.close(fig)
+
+
+def run() -> None:
+    data = build_dataset()
+    if len(data) < 24 * 60:
+        raise SystemExit("Not enough data to train - run `python -m src.download` first.")
+
+    split_date = data.index.max().normalize() - timedelta(days=TEST_DAYS)
+    train, test = data[data.index < split_date], data[data.index >= split_date]
+    print(f"Training rows: {len(train):,}  ({train.index.min():%d.%m.%Y} - {train.index.max():%d.%m.%Y})")
+    print(f"Test rows:     {len(test):,}  ({test.index.min():%d.%m.%Y} - {test.index.max():%d.%m.%Y})\n")
+
+    predictions = {
+        "Baseline: yesterday": test["price_lag_24"].to_numpy(),
+        "Baseline: last week": test["price_lag_168"].to_numpy(),
+    }
+    models = make_models()
+    for name, model in models.items():
+        print(f"Training {name} ...")
+        model.fit(train[FEATURES], train[TARGET])
+        predictions[name] = model.predict(test[FEATURES])
+
+    results = [evaluate(name, test, pred) for name, pred in predictions.items()]
+    table = pd.DataFrame(results).sort_values("MAE")
+    print("\nResults on the test period (lower MAE/RMSE = better):")
+    print(table.to_string(index=False))
+
+    best = table[table["model"].isin(models)].iloc[0]["model"]
+    print(f"\nBest model: {best} -> retraining on all data and saving.")
+    plot_test_period(test, predictions, best)
+
+    final_model = make_models()[best]
+    final_model.fit(data[FEATURES], data[TARGET])
+
+    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump({
+        "model": final_model,
+        "model_name": best,
+        "features": FEATURES,
+        "trained_until": str(data.index.max()),
+    }, MODEL_PATH)
+    METRICS_PATH.write_text(json.dumps({
+        "best_model": best,
+        "test_days": TEST_DAYS,
+        "test_period": [str(test.index.min().date()), str(test.index.max().date())],
+        "results": results,
+    }, indent=2), encoding="utf-8")
+    print(f"Saved model -> {MODEL_PATH}\nSaved metrics -> {METRICS_PATH}")
+
+
+if __name__ == "__main__":
+    run()

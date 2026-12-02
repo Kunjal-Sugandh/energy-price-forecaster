@@ -1,6 +1,9 @@
 requests
 pandas
+numpy
 matplotlib
 scikit-learn
+joblib
 streamlit
+altair
 jupyter
