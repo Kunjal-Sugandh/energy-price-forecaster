@@ -126,6 +126,8 @@ def day_prices(hourly: pd.DataFrame, bundle: dict, day: date, today: date) -> di
         "last_data_day": last_day,
         "data_is_old": last_day is None or last_day < today,
         "model_name": bundle["model_name"],
+        # if the model was trained on this day's prices, comparing is not fair
+        "model_saw_day": pd.Timestamp(bundle["trained_until"]) >= day_hours(day)[0],
     }
 
 
@@ -162,9 +164,12 @@ def run() -> None:
     for hours, task in [(2, "washing machine"), (4, "charging an EV")]:
         start, end, avg = best_window(prices, hours)
         print(f"Best {hours}h for {task}: {start:%H:%M}-{end:%H:%M}  (avg {avg:.1f} EUR/MWh)")
-    if result["official"] is not None:
+    if result["official"] is not None and not result["model_saw_day"]:
         mae = np.mean(np.abs(result["forecast"] - result["official"]))
         print(f"\nOur forecast vs official prices: average error {mae:.1f} EUR/MWh")
+    elif result["official"] is not None:
+        print("\n(The model was trained including these prices, so comparing would not be fair.\n"
+              " For honest results see `python -m src.train`.)")
 
     hourly, bundle = load_data(), load_model()
     today = pd.Timestamp.now(tz=TIMEZONE).date()

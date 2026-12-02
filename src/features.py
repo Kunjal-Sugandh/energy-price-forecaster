@@ -12,6 +12,7 @@ published yesterday), so we can use:
 - calendar features: hour, weekday, month, weekend, public holiday
 - lag features: the price 24h, 48h and 168h (one week) earlier
 - yesterday's statistics: mean / min / max of the previous day
+  (with fallbacks to earlier days when data is missing)
 """
 from datetime import date, timedelta
 
@@ -89,16 +90,33 @@ def add_features(df: pd.DataFrame) -> pd.DataFrame:
     local_dates = np.array(idx.date)
     out["is_holiday"] = np.array([d in holidays for d in local_dates], dtype=int)
 
-    # lag features: look up the price exactly N hours earlier
-    for lag in (24, 48, 168):
-        out[f"price_lag_{lag}"] = price.reindex(idx - pd.Timedelta(hours=lag)).to_numpy()
+    # lag features: look up the price N hours earlier.
+    # Real data has gaps (e.g. SMARD has no prices for 21.11.2026). If the value is
+    # missing, use the next best one instead of throwing the whole hour away:
+    #   24h ago missing  -> 48h ago -> 72h ago
+    #   48h ago missing  -> 72h ago -> 24h ago
+    #   1 week ago missing -> 2 weeks ago (same weekday)
+    def lag(hours: int) -> pd.Series:
+        return pd.Series(price.reindex(idx - pd.Timedelta(hours=hours)).to_numpy(), index=idx)
 
-    # statistics of the previous day (only if that day is (almost) complete)
+    fallbacks = {24: [48, 72], 48: [72, 24], 168: [336]}
+    for main, backups in fallbacks.items():
+        value = lag(main)
+        for backup in backups:
+            value = value.fillna(lag(backup))
+        out[f"price_lag_{main}"] = value
+
+    # statistics of the previous day (only if that day is (almost) complete);
+    # if yesterday is missing, use the last complete day within 3 days
     daily = price.groupby(local_dates).agg(["mean", "min", "max", "count"])
     daily.loc[daily["count"] < 23, ["mean", "min", "max"]] = np.nan
     prev_dates = [d - timedelta(days=1) for d in local_dates]
     for stat in ("mean", "min", "max"):
-        out[f"prev_day_{stat}"] = daily[stat].reindex(prev_dates).to_numpy()
+        value = pd.Series(daily[stat].reindex(prev_dates).to_numpy(), index=idx)
+        for days_back in (2, 3):
+            earlier = [d - timedelta(days=days_back) for d in local_dates]
+            value = value.fillna(pd.Series(daily[stat].reindex(earlier).to_numpy(), index=idx))
+        out[f"prev_day_{stat}"] = value
 
     # relative versions (difference to yesterday's average)
     level = out[LEVEL]

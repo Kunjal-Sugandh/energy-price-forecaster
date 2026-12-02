@@ -143,7 +143,7 @@ with tab_tomorrow:
         tooltip=["Hour", "Price (ct/kWh)"],
     )
     layers = bars
-    if result["official"] is not None:
+    if result["official"] is not None and not result["model_saw_day"]:
         compare = pd.DataFrame({"Hour": chart_df["Hour"],
                                 "Our forecast (ct/kWh)": (result["forecast"] / 10).round(2).to_numpy()})
         line = alt.Chart(compare).mark_line(color="#e76f51", point=True).encode(
