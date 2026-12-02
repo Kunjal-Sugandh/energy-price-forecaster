@@ -34,6 +34,26 @@ SERIES = {
 # Download data from this date onwards (about 3 years is plenty for the model)
 START_DATE = "2023-01-01"
 
+# --- Weather forecasts (Open-Meteo, free, no API key) -------------------------
+# Training uses PAST forecasts (what the forecast said at the time), so the model
+# learns from the same kind of (imperfect) information it gets in real use.
+WEATHER_HISTORY_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+WEATHER_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+WEATHER_VARIABLES = ["wind_speed_120m", "wind_speed_10m", "shortwave_radiation", "temperature_2m"]
+WEATHER_FORECAST_DAYS = 7
+
+# A few places that represent German wind, solar and demand
+WEATHER_LOCATIONS = {
+    "north_sea":    {"lat": 54.4, "lon": 6.5,  "wind": True,  "solar": False},  # offshore wind
+    "schleswig":    {"lat": 54.3, "lon": 9.5,  "wind": True,  "solar": False},  # onshore wind
+    "emsland":      {"lat": 52.8, "lon": 7.8,  "wind": True,  "solar": True},
+    "brandenburg":  {"lat": 52.4, "lon": 13.6, "wind": True,  "solar": True},
+    "bavaria":      {"lat": 48.4, "lon": 11.5, "wind": False, "solar": True},
+    "baden_wuertt": {"lat": 48.7, "lon": 9.2,  "wind": False, "solar": True},
+}
+# aggregated weather series stored in the database (same table as SMARD data)
+WEATHER_SERIES = ["wx_wind", "wx_sun", "wx_temp"]
+
 # --- Time --------------------------------------------------------------------
 TIMEZONE = "Europe/Berlin"  # SMARD timestamps are UTC; we show German local time
 

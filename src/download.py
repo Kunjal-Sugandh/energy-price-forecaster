@@ -90,8 +90,15 @@ def run(start: str = START_DATE, full: bool = False) -> None:
     print("\nWhat is in the database now:")
     print(table_summary(conn).to_string(index=False))
 
+    try:
+        from src import weather
+        print()
+        weather.run(start)
+    except Exception as error:  # SMARD data is still useful without weather
+        print(f"(!) Weather download failed: {error}")
+
     print("\nData quality check (hours with no value from SMARD):")
-    for name in SERIES:
+    for name in [*SERIES, "wx_wind"]:
         gaps = missing_hours(conn, name)
         if gaps.empty:
             print(f"- {name}: no gaps")

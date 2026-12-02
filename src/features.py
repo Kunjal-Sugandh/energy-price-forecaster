@@ -21,11 +21,19 @@ from sklearn.base import BaseEstimator, RegressorMixin, clone
 
 CATEGORICAL_FEATURES = ["hour", "dayofweek", "month"]
 # relative features: all measured as "difference to yesterday's average price"
-NUMERIC_FEATURES = [
+PRICE_FEATURES = [
     "is_weekend", "is_holiday",
     "rel_lag_24", "rel_lag_48", "rel_lag_168",
     "rel_prev_day_min", "rel_prev_day_max",
 ]
+# weather forecast features (see src/weather.py)
+WEATHER_FEATURES = [
+    "wx_wind", "wx_sun", "wx_temp",                   # forecast for this hour
+    "wind_power", "wind_power_day",                   # rough wind-turbine output (0-1)
+    "sun_day", "temp_day",                            # forecast average of the whole day
+    "wind_change", "sun_change", "temp_change",       # day average vs. yesterday
+]
+NUMERIC_FEATURES = PRICE_FEATURES + WEATHER_FEATURES
 MODEL_FEATURES = CATEGORICAL_FEATURES + NUMERIC_FEATURES
 LEVEL = "prev_day_mean"   # yesterday's average price = the "level" we add back
 # every column a row needs (model features + level + raw lags for the baselines)
@@ -69,6 +77,7 @@ def add_features(df: pd.DataFrame) -> pd.DataFrame:
     Returns a new DataFrame with the price and all feature columns."""
     out = df[[TARGET]].copy()
     idx = out.index
+    has_weather = all(c in df.columns for c in ("wx_wind", "wx_sun", "wx_temp"))
     price = out[TARGET]
 
     # calendar features
@@ -97,7 +106,39 @@ def add_features(df: pd.DataFrame) -> pd.DataFrame:
         out[f"rel_lag_{lag}"] = out[f"price_lag_{lag}"] - level
     out["rel_prev_day_min"] = out["prev_day_min"] - level
     out["rel_prev_day_max"] = out["prev_day_max"] - level
+
+    if has_weather:
+        out = out.join(weather_features(df, local_dates, prev_dates))
+    else:
+        for column in WEATHER_FEATURES:
+            out[column] = np.nan
     return out
+
+
+def wind_power(speed_kmh: pd.Series) -> pd.Series:
+    """Very rough turbine power curve: nothing below ~10 km/h, full power
+    from ~45 km/h, and roughly 'speed cubed' in between."""
+    share = ((speed_kmh - 10) / (45 - 10)).clip(0, 1)
+    return share ** 3
+
+
+def weather_features(df: pd.DataFrame, local_dates, prev_dates) -> pd.DataFrame:
+    w = df[["wx_wind", "wx_sun", "wx_temp"]].copy()
+    w["wind_power"] = wind_power(w["wx_wind"])
+    daily = w.groupby(local_dates).mean()
+    # only trust a daily average if (almost) all hours have a forecast
+    complete = w["wx_wind"].notna().groupby(local_dates).sum() >= 23
+    daily.loc[~complete] = np.nan
+
+    today = daily.reindex(local_dates)
+    yesterday = daily.reindex(prev_dates)
+    w["wind_power_day"] = today["wind_power"].to_numpy()
+    w["sun_day"] = today["wx_sun"].to_numpy()
+    w["temp_day"] = today["wx_temp"].to_numpy()
+    w["wind_change"] = (today["wind_power"] - yesterday["wind_power"].to_numpy()).to_numpy()
+    w["sun_change"] = (today["wx_sun"] - yesterday["wx_sun"].to_numpy()).to_numpy()
+    w["temp_change"] = (today["wx_temp"] - yesterday["wx_temp"].to_numpy()).to_numpy()
+    return w[WEATHER_FEATURES]
 
 
 class RelativeToYesterday(BaseEstimator, RegressorMixin):
@@ -105,13 +146,17 @@ class RelativeToYesterday(BaseEstimator, RegressorMixin):
     fit:     learns  price - yesterday's average   from the relative features
     predict: model output + yesterday's average  = forecast in EUR/MWh"""
 
-    def __init__(self, model):
+    def __init__(self, model, features=None):
         self.model = model
+        self.features = features
+
+    def _columns(self):
+        return self.features or MODEL_FEATURES
 
     def fit(self, X, y):
         self.model_ = clone(self.model)
-        self.model_.fit(X[MODEL_FEATURES], y - X[LEVEL])
+        self.model_.fit(X[self._columns()], y - X[LEVEL])
         return self
 
     def predict(self, X):
-        return self.model_.predict(X[MODEL_FEATURES]) + X[LEVEL].to_numpy()
+        return self.model_.predict(X[self._columns()]) + X[LEVEL].to_numpy()

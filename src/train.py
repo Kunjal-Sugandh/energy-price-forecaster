@@ -2,11 +2,12 @@
 
 Run:  python -m src.train
 
-We compare 4 approaches on the last TEST_DAYS days (data the models never saw):
+We compare these approaches on the last TEST_DAYS days (data the models never saw):
 1. Baseline "same hour yesterday"   - the simplest possible forecast
 2. Baseline "same hour last week"
-3. Linear regression (Ridge) with one-hot encoded hour/weekday/month + lags
-4. Gradient boosting (HistGradientBoostingRegressor)
+3. Linear regression using only past prices + calendar   (the old version)
+4. Linear regression + weather forecasts
+5. Gradient boosting + weather forecasts
 
 The model with the lowest MAE is retrained on ALL data and saved to models/.
 """
@@ -33,6 +34,7 @@ from src.features import (
     CATEGORICAL_FEATURES,
     FEATURES,
     NUMERIC_FEATURES,
+    PRICE_FEATURES,
     TARGET,
     RelativeToYesterday,
     add_features,
@@ -47,20 +49,27 @@ def build_dataset() -> pd.DataFrame:
     return data.dropna(subset=FEATURES + [TARGET])
 
 
-def make_models() -> dict:
-    linear = Pipeline([
+def make_linear(numeric: list[str]) -> Pipeline:
+    return Pipeline([
         ("prep", ColumnTransformer([
             ("categories", OneHotEncoder(handle_unknown="ignore"), CATEGORICAL_FEATURES),
-            ("numbers", StandardScaler(), NUMERIC_FEATURES),
+            ("numbers", StandardScaler(), numeric),
         ])),
         ("model", Ridge(alpha=1.0)),
     ])
+
+
+def make_models() -> dict:
+    """All models predict the difference to yesterday's average (see features.py)."""
     boosting = HistGradientBoostingRegressor(
         max_iter=400, learning_rate=0.05, max_leaf_nodes=31, random_state=42
     )
-    # both models predict the difference to yesterday's average (see features.py)
-    return {"Linear regression": RelativeToYesterday(linear),
-            "Gradient boosting": RelativeToYesterday(boosting)}
+    return {
+        "Linear regression (prices only)": RelativeToYesterday(
+            make_linear(PRICE_FEATURES), features=CATEGORICAL_FEATURES + PRICE_FEATURES),
+        "Linear regression + weather": RelativeToYesterday(make_linear(NUMERIC_FEATURES)),
+        "Gradient boosting + weather": RelativeToYesterday(boosting),
+    }
 
 
 def cheapest_hour_hit_rate(test: pd.DataFrame, predicted: np.ndarray) -> float:
@@ -112,7 +121,7 @@ def plot_test_period(test: pd.DataFrame, predictions: dict, best: str) -> None:
 def run() -> None:
     data = build_dataset()
     if len(data) < 24 * 60:
-        raise SystemExit("Not enough data to train - run `python -m src.download` first.")
+        raise SystemExit("Not enough data to train (prices + weather) - run `python -m src.download` first.")
 
     split_date = data.index.max().normalize() - timedelta(days=TEST_DAYS)
     train, test = data[data.index < split_date], data[data.index >= split_date]

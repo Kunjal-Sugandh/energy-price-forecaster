@@ -4,6 +4,7 @@ Run from the project folder:
     streamlit run app.py
 """
 import json
+from datetime import timedelta
 
 import altair as alt
 import pandas as pd
@@ -12,7 +13,7 @@ import streamlit as st
 from src import analysis, download, train
 from src.config import DB_PATH, FIGURES_DIR, METRICS_PATH, MODEL_PATH
 from src.database import get_connection, load_hourly
-from src.predict import best_window, tomorrow_prices, worst_window
+from src.predict import available_days, best_window, day_prices, load_data, load_model, worst_window
 
 st.set_page_config(page_title="Smart Energy Price Forecaster", page_icon="⚡", layout="wide")
 
@@ -35,8 +36,18 @@ def show_chart(chart):
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def cached_tomorrow():
-    return tomorrow_prices()
+def cached_days():
+    today = pd.Timestamp.now(tz="Europe/Berlin").date()
+    hourly, bundle = load_data(), load_model()
+    days = available_days(hourly, today) or [today + timedelta(days=1)]
+    results = []
+    for day in days:
+        try:
+            results.append(day_prices(hourly, bundle, day, today))
+        except ValueError as error:  # e.g. no weather forecast for that day
+            st.warning(str(error))
+            break
+    return results
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -73,7 +84,8 @@ if st.sidebar.button("Update data now"):
 
 # ---------------------------------------------------------------- first run
 st.title("⚡ Smart Energy Price Forecaster")
-st.caption("Best hours to use electricity tomorrow, based on German day-ahead prices (SMARD.de).")
+st.caption("Best hours to use electricity in the next days - German day-ahead prices "
+           "(SMARD.de) + weather forecasts (Open-Meteo).")
 
 if not DB_PATH.exists() or not MODEL_PATH.exists():
     st.info("No data or model yet. Click the button below - the first download "
@@ -83,10 +95,16 @@ if not DB_PATH.exists() or not MODEL_PATH.exists():
     st.stop()
 
 # ---------------------------------------------------------------- main
-tab_tomorrow, tab_insights, tab_model = st.tabs(["📅 Tomorrow", "📊 Insights", "🤖 Model"])
+tab_tomorrow, tab_insights, tab_model = st.tabs(["📅 Best hours", "📊 Insights", "🤖 Model"])
 
 with tab_tomorrow:
-    result = cached_tomorrow()
+    results = cached_days()
+    if not results:
+        st.error("Could not make a forecast - click **Update data now** in the sidebar.")
+        st.stop()
+    labels = [("Tomorrow, " if i == 0 else "") + f"{r['date']:%A %d.%m.}" for i, r in enumerate(results)]
+    picked = st.radio("Which day?", labels, horizontal=True)
+    result = results[labels.index(picked)]
     prices = result["prices"]                     # EUR/MWh
     cents = prices / 10                           # 1 EUR/MWh = 0.1 ct/kWh
 
@@ -97,7 +115,8 @@ with tab_tomorrow:
         st.success(f"Official day-ahead prices for **{result['date']:%A, %d.%m.%Y}** are already published.")
     else:
         st.info(f"Forecast for **{result['date']:%A, %d.%m.%Y}** "
-                f"(model: {result['model_name']}). Official prices are published around 13:00.")
+                f"(model: {result['model_name']}, using the weather forecast). "
+                "Official prices for the next day are published around 13:00.")
 
     n_hours = min(n_hours, len(prices))          # a day has 23-25 hours
     start, end, best_avg = best_window(prices, n_hours)

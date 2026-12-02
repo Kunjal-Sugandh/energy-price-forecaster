@@ -59,7 +59,7 @@ Metrics: **MAE**, **RMSE** and a product metric, the **cheapest-hour hit rate** 
 
 **What I learned while building it**
 - **Predict the difference, not the price.** My first version learned absolute prices and was on average **22 EUR/MWh too low**. Prices in 2026 (average 127 EUR/MWh) were much higher than in 2023–2025 (79–95), and the model kept pulling forecasts back to the old average. Now the models predict *how much each hour differs from yesterday's average price*, and that average is added back afterwards (`RelativeToYesterday` in `src/features.py`). MAE went from 49.3 to **45.3**, and the bias from -22 to **-5**.
-- **Both models now beat the naive baseline** (~9 % lower MAE, ~10 % lower RMSE). Linear regression recommends one of the day's 3 cheapest hours on **71 %** of days.
+- **Both models now beat the naive baseline** (about 8 % lower MAE and 10 % lower RMSE). Linear regression recommends one of the day's 3 cheapest hours on **71 %** of days.
 - **Price-only models can't see sudden spikes coming.** On 03.12.2026 the average price jumped to 558 EUR/MWh (peak 937), and the forecast missed by about 300 EUR/MWh, while on normal days the error is 25–45 EUR/MWh. Spikes like this come from low wind and solar output, which is why generation forecasts are the next feature to add.
 - **Real data has gaps.** SMARD has no price data for 21.11.2026. The downloader reports missing hours, the charts show them as gaps, and the forecast fills a missing day by forecasting it first.
 

@@ -11,7 +11,7 @@ import sqlite3
 
 import pandas as pd
 
-from src.config import DB_PATH, SERIES, TIMEZONE
+from src.config import DB_PATH, SERIES, TIMEZONE, WEATHER_SERIES
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS measurements (
@@ -26,10 +26,13 @@ CREATE TABLE IF NOT EXISTS measurements (
 def _hourly_view_sql() -> str:
     """Build the SQL for the wide `hourly` view from the SERIES config."""
     columns = ",\n    ".join(
-        f"MAX(CASE WHEN series = '{name}' THEN value END) AS {name}" for name in SERIES
+        f"MAX(CASE WHEN series = '{name}' THEN value END) AS {name}"
+        for name in [*SERIES, *WEATHER_SERIES]
     )
+    # DROP + CREATE so the view always matches the current config
     return f"""
-CREATE VIEW IF NOT EXISTS hourly AS
+DROP VIEW IF EXISTS hourly;
+CREATE VIEW hourly AS
 SELECT
     ts_utc,
     {columns}

@@ -38,23 +38,53 @@ def is_complete(prices: pd.Series, day: date) -> bool:
     return prices.reindex(hours).notna().all()
 
 
-def forecast_day(prices: pd.Series, target: date, bundle: dict, _depth: int = 0) -> pd.Series:
-    """Forecast every hour of `target` using only prices BEFORE that day.
-    If the day before is missing, forecast it first (recursive forecast)."""
-    prices = prices[prices.index < pd.Timestamp(target, tz=TIMEZONE)].dropna()
-    previous = target - timedelta(days=1)
-    if not is_complete(prices, previous):
-        if _depth >= MAX_DAYS_AHEAD:
-            raise ValueError("Data is too old to forecast - run the download again.")
-        prev_forecast = forecast_day(prices, previous, bundle, _depth + 1)
-        prices = pd.concat([prices, prev_forecast]).sort_index()
-        prices = prices[~prices.index.duplicated(keep="last")]
+WEATHER_COLUMNS = ["wx_wind", "wx_sun", "wx_temp"]
 
+
+def has_weather(hourly: pd.DataFrame, day: date) -> bool:
+    if not all(c in hourly.columns for c in WEATHER_COLUMNS):
+        return False
+    return hourly["wx_wind"].reindex(day_hours(day)).notna().sum() >= 23
+
+
+def _predict_one_day(hourly: pd.DataFrame, prices: pd.Series, target: date, bundle: dict) -> pd.Series:
+    """Forecast one day, given complete prices up to the day before."""
     hours = day_hours(target)
-    frame = pd.DataFrame({"price": prices}).reindex(prices.index.union(hours))
+    index = prices.index.union(hours)
+    frame = pd.DataFrame({"price": prices}).reindex(index)
+    for column in WEATHER_COLUMNS:
+        if column in hourly.columns:
+            frame[column] = hourly[column].reindex(index)
     features = add_features(frame).loc[hours, FEATURES]
-    predicted = bundle["model"].predict(features)
-    return pd.Series(predicted, index=hours, name="forecast")
+    if features.drop(columns=["price_lag_24", "price_lag_168"]).isna().any().any():
+        raise ValueError(f"Missing data for {target:%d.%m.%Y} (weather forecast or prices) - "
+                         "run the download again.")
+    return pd.Series(bundle["model"].predict(features), index=hours, name="forecast")
+
+
+def forecast_day(hourly: pd.DataFrame, target: date, bundle: dict) -> pd.Series:
+    """Forecast every hour of `target` using only prices BEFORE that day + the weather
+    forecast. Days between the last known prices and `target` are forecast first,
+    one after another, and used as if they were real prices."""
+    prices = hourly["price"]
+    prices = prices[prices.index < pd.Timestamp(target, tz=TIMEZONE)].dropna()
+
+    # find the first incomplete day before the target
+    day = target - timedelta(days=1)
+    steps = 0
+    while not is_complete(prices, day):
+        day -= timedelta(days=1)
+        steps += 1
+        if steps > MAX_DAYS_AHEAD:
+            raise ValueError("Data is too old to forecast - run the download again.")
+    # ... and fill the days after it with forecasts
+    day += timedelta(days=1)
+    while day < target:
+        filled = _predict_one_day(hourly, prices, day, bundle)
+        prices = pd.concat([prices[prices.index < filled.index[0]], filled])
+        day += timedelta(days=1)
+
+    return _predict_one_day(hourly, prices, target, bundle)
 
 
 def best_window(prices: pd.Series, n_hours: int):
@@ -73,24 +103,22 @@ def worst_window(prices: pd.Series, n_hours: int):
     return start, end, float(prices.loc[start:end - pd.Timedelta(hours=1)].mean())
 
 
-def tomorrow_prices(today: date | None = None) -> dict:
-    """Everything the app needs for tomorrow."""
-    today = today or pd.Timestamp.now(tz=TIMEZONE).date()
-    tomorrow = today + timedelta(days=1)
-
+def load_data() -> pd.DataFrame:
     conn = get_connection()
     hourly = load_hourly(conn)
     conn.close()
-    prices = hourly["price"].dropna()
-    bundle = load_model()
+    return hourly
 
-    forecast = forecast_day(prices, tomorrow, bundle)
-    official = prices.reindex(day_hours(tomorrow))
+
+def day_prices(hourly: pd.DataFrame, bundle: dict, day: date, today: date) -> dict:
+    """Official prices if they are published, otherwise our forecast."""
+    official = hourly["price"].reindex(day_hours(day))
     has_official = bool(official.notna().all())
-
+    forecast = forecast_day(hourly, day, bundle)
+    prices = hourly["price"].dropna()
     last_day = prices.index.max().date() if len(prices) else None
     return {
-        "date": tomorrow,
+        "date": day,
         "source": "official" if has_official else "forecast",
         "prices": official if has_official else forecast,
         "forecast": forecast,
@@ -99,6 +127,24 @@ def tomorrow_prices(today: date | None = None) -> dict:
         "data_is_old": last_day is None or last_day < today,
         "model_name": bundle["model_name"],
     }
+
+
+def available_days(hourly: pd.DataFrame, today: date | None = None) -> list[date]:
+    """Tomorrow and every following day we have a weather forecast for."""
+    today = today or pd.Timestamp.now(tz=TIMEZONE).date()
+    days = []
+    for n in range(1, MAX_DAYS_AHEAD + 1):
+        day = today + timedelta(days=n)
+        if has_weather(hourly, day):
+            days.append(day)
+        else:
+            break
+    return days
+
+
+def tomorrow_prices(today: date | None = None) -> dict:
+    today = today or pd.Timestamp.now(tz=TIMEZONE).date()
+    return day_prices(load_data(), load_model(), today + timedelta(days=1), today)
 
 
 def run() -> None:
@@ -119,6 +165,15 @@ def run() -> None:
     if result["official"] is not None:
         mae = np.mean(np.abs(result["forecast"] - result["official"]))
         print(f"\nOur forecast vs official prices: average error {mae:.1f} EUR/MWh")
+
+    hourly, bundle = load_data(), load_model()
+    today = pd.Timestamp.now(tz=TIMEZONE).date()
+    print("\nNext days (daily average, cheapest 4 hours):")
+    for day in available_days(hourly, today):
+        r = day_prices(hourly, bundle, day, today)
+        start, end, avg = best_window(r["prices"], 4)
+        print(f"  {day:%a %d.%m.}  avg {r['prices'].mean():6.1f} EUR/MWh  "
+              f"best 4h {start:%H:%M}-{end:%H:%M} ({avg:.1f})  [{r['source']}]")
 
 
 if __name__ == "__main__":
