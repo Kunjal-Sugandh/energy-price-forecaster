@@ -1,71 +1,99 @@
-# ⚡ Smart Energy Price Forecaster
+# ⚡ Strom-Timing: Smart Energy Price Forecaster
 
-**When is electricity cheapest in the next days?** This project downloads official German electricity market data from [SMARD.de](https://www.smard.de) (Bundesnetzagentur) and weather forecasts from [Open-Meteo](https://open-meteo.com), stores them in a SQL database, analyses what drives prices, forecasts hourly day-ahead prices up to a week ahead and shows the best hours to charge an EV or run the washing machine in a Streamlit app.
+Forecasting German day-ahead electricity prices using SMARD.de data,
+with a Streamlit app that shows the cheapest hours to use electricity tomorrow.
 
-## What it does
+The app is for households on a **dynamic electricity tariff**, where the price changes every hour with the exchange price. It shows tomorrow's prices, the cheapest hours, warns about negative prices, and estimates how much three typical households save by moving flexible usage (EV charging, washing, heat pump) to cheap hours. The app is available in English and German.
+
+## How it works
 
 ```
-SMARD.de open data ──► download.py ──► SQLite (data/energy.db)
-Open-Meteo forecasts ─► weather.py  ──►
-   (JSON, weekly files)                  │  table: measurements (long)
-                                         │  view:  hourly (wide, pivoted in SQL)
-                                         ▼
-                     analysis.py   ──► charts + findings (reports/)
-                     features.py   ──► calendar, holiday and lag features
-                     train.py      ──► compares 4 models, saves the best (models/)
-                     predict.py    ──► hourly prices for the next days + cheapest time window
-                                         ▼
-                     app.py (Streamlit) ──► "Best hours to use electricity tomorrow"
+SMARD.de prices ─────► download.py ─┐
+Open-Meteo weather ──► weather.py  ─┴─► SQLite  data/energy.db
+                                          ├─ measurements  (series, ts_utc, value)   one row per value
+                                          ├─ hourly        (view)                    one row per hour
+                                          └─ calendar      (ts_utc → German date, hour, weekday, month)
+                                                 │
+            sql/price_patterns.sql + sql_queries.py ──► price by hour / weekday / month, negative hours
+            features.py + train.py ──────────────────► baselines vs. gradient boosting, errors by hour + season
+            households.py ───────────────────────────► yearly cost: fixed vs. dynamic tariff, 3 households
+            predict.py + app.py ─────────────────────► Streamlit app (EN / DE)
 ```
 
-| Step | File | Skills |
+| Step | Files | Skills |
 |---|---|---|
-| Data pipeline | `src/download.py`, `src/weather.py`, `src/database.py` | REST/JSON APIs, incremental loading, SQLite, upserts, data-quality checks |
-| Analysis | `src/analysis.py` | SQL (aggregations, CASE, views) + pandas, matplotlib |
-| Forecasting | `src/features.py`, `src/train.py`, `src/predict.py` | time-series features, time-based train/test split, scikit-learn |
-| Product | `app.py` | Streamlit, Altair |
+| 1. Data pipeline | `src/download.py`, `src/weather.py`, `src/database.py` | REST/JSON APIs, incremental loading, SQLite schema, upserts, data-quality checks |
+| 2. SQL analysis | `sql/price_patterns.sql`, `src/sql_queries.py`, `src/analysis.py` | GROUP BY, JOIN, CASE, views, time zones |
+| 3. Forecasting | `src/features.py`, `src/train.py`, `src/predict.py` | lag + calendar + weather features, time-based split, scikit-learn |
+| 4. Household savings | `src/households.py` | simulation, tariff modelling |
+| 5. App | `app.py` | Streamlit, Altair, translations |
 
-**Data used (hourly, since 2023):** day-ahead price DE-LU, electricity consumption, solar, wind onshore and wind offshore generation (SMARD), plus **weather forecasts** (wind speed at 120 m, solar radiation, temperature) for 6 locations across Germany (Open-Meteo).
+## Choices I made
 
-## Key findings
+- **Period:** hourly data from 01.01.2023 until today (about 34,000 hours).
+- **Prices:** day-ahead price for the bidding zone Germany-Luxembourg (SMARD filter 4169), plus consumption, solar and wind generation for the analysis.
+- **Weather:** wind speed (120 m), solar radiation and temperature from Open-Meteo for **6 locations** (North Sea, Schleswig, Emsland, Brandenburg, Bavaria, Baden-Württemberg/Stuttgart) instead of one city. The price is set for all of Germany, and it depends most on wind in the north, so one city like Stuttgart would miss the most important driver.
+- **Historical forecasts, not measured weather:** for training I use what the weather forecast *said* at the time (Open-Meteo Historical Forecast API). In real use the model only has a forecast, so it should learn from forecasts too.
+- **Households:** an EV owner driving 12,000 km a year, a heat-pump home, and a flat with normal appliances.
 
-See [`reports/findings.md`](reports/findings.md) (generated by `python -m src.analysis`).
+## Results
 
-![Price by hour](reports/figures/price_by_hour.png)
-![Price vs renewables](reports/figures/price_vs_renewables.png)
-![Negative hours](reports/figures/negative_hours.png)
+### 1. Price patterns (SQL)
 
-## Forecast model
+`python -m src.sql_queries` runs the four queries in `sql/price_patterns.sql` and saves them to `reports/sql/`.
 
-The forecast for each hour uses only information that is available beforehand:
-- **Calendar:** hour, weekday, month, weekend and public-holiday flags
-- **Past prices:** the price 24h / 48h / 168h earlier, and yesterday's mean, min and max
-- **Weather forecast:** wind speed, solar radiation and temperature for that hour and that day, a rough wind-turbine power curve, and the change compared to yesterday
+- The cheapest hour is **03:00** (84.5 EUR/MWh on average), the most expensive is **19:00** (144.0).
+- **Sundays** (70.9) are about 37 EUR/MWh cheaper than Wednesdays (108.5).
+- Negative prices happen mostly from **April to September**, when there is a lot of solar power (e.g. 79 hours in July 2026, none in November).
 
-For training, the model uses **historical weather forecasts** (what the forecast *said* at the time, from Open-Meteo's Historical Forecast API) rather than measured weather. That way it learns from the same imperfect information it gets in real use.
+More charts and findings: [`reports/findings.md`](reports/findings.md).
 
-**Results** on the last 90 days (04.09.2026 – 03.12.2026), which the models never saw during training:
+### 2. Forecast
 
-| Model | MAE (EUR/MWh) | Bias | RMSE | Cheapest-hour hit rate |
-|---|---|---|---|---|
-| **Gradient boosting + weather** | **31.5** | **-0.8** | **51.7** | **72.2 %** |
-| Linear regression + weather | 33.6 | -3.1 | 56.9 | **72.2 %** |
-| Linear regression (prices only) | 45.0 | -4.4 | 69.1 | 71.1 % |
-| Baseline: same hour yesterday | 49.7 | -4.7 | 77.1 | 67.8 % |
-| Baseline: same hour last week | 75.1 | -12.1 | 101.6 | 70.0 % |
+Test set: the **last 365 days** (10.12.2025 – 10.12.2026), never seen during training. Training data: 2023 – 2025.
 
-*MAE = average error. Bias = average over- or under-forecast. Hit rate = how often the recommended hour is really one of the day's 3 cheapest.*
+| Model | MAE (EUR/MWh) | RMSE | Cheapest-hour hit rate |
+|---|---|---|---|
+| **Gradient boosting + weather** | **21.8** | **37.5** | 77.8 % |
+| Linear regression + weather | 24.3 | 40.9 | 81.1 % |
+| Linear regression (prices only) | 31.5 | 49.2 | 79.7 % |
+| Baseline: same hour yesterday | 34.4 | 57.5 | 72.3 % |
+| Baseline: same hour last week | 46.1 | 73.8 | 74.0 % |
 
+*MAE = average error. RMSE = like MAE, but big misses count more. Hit rate = how often the recommended hour is really one of the 3 cheapest hours of that day.*
+
+Gradient boosting is **53 % better than the seasonal baseline** (same hour last week).
+
+**Error by season (MAE, EUR/MWh):**
+
+| Season | Baseline: last week | Gradient boosting |
+|---|---|---|
+| Winter | 35.1 | 20.0 |
+| Spring | 42.6 | 19.7 |
+| Summer | 35.3 | 19.0 |
+| Autumn | 71.9 | 28.6 |
+
+**Error by hour of day:** smallest at night (about 13 EUR/MWh at 02:00), largest in the early afternoon (about 31 at 13:00) and the evening peak (about 29 at 19:00). Night prices are stable. Afternoon prices depend on how much solar power there really is, and that is where weather forecast errors matter most.
+
+![Error by hour](reports/figures/error_by_hour.png)
 ![Forecast vs actual](reports/figures/forecast_vs_actual.png)
 
-### What I learned while building it
-- **Weather forecasts are the most important input.** Adding them cut the error by **30 %** (MAE 45.0 → 31.5), and the result is **37 % better than the naive baseline**.
-- **Predict the difference, not the price.** My first version learned absolute prices and was on average **22 EUR/MWh too low**. Prices in 2026 (average 127 EUR/MWh) were much higher than in 2023–2025 (79–95), and the model kept pulling forecasts back to the old average. Now the models predict *how much each hour differs from yesterday's average price* (`RelativeToYesterday` in `src/features.py`), which brought the bias close to zero.
-- **Spikes are still hard.** On 03.12.2026, a calm, windless winter day, the price averaged 558 EUR/MWh (peak 937). The price-only model predicted 244. With weather it predicted 316, so it saw the spike coming but underestimated its size. Extreme prices are rare in the training data, so the model has few examples to learn from.
-- **Evaluate honestly.** The final model is retrained on all data, so it must not be scored on days it has already seen. The app and `predict.py` only compare forecast and actual prices for days the model hasn't seen.
-- **Real data has gaps.** SMARD has no price data for 21.11.2026. The downloader reports missing hours, and the charts show them as gaps. Without special handling, that one missing day also hid the 3 following days and the day a week later, because their "yesterday" or "last week" inputs were missing. Now the features fall back to the next best value (e.g. the price 2 days ago instead of yesterday), so only the missing day itself is lost.
+### 3. Household savings
 
-Since day-ahead prices for tomorrow are published around 13:00, the app shows the **official prices** for days that already have them, and the **forecast** (up to 7 days ahead, as far as the weather forecast reaches) for all other days.
+`python -m src.households` simulates every day of the test year. The household **plans** with our forecast but **pays** the actual price, so forecast mistakes cost real money.
+
+Assumptions (2026): fixed tariff **35 ct/kWh**; dynamic tariff = wholesale price + 17.9 ct/kWh (grid fee, electricity tax, levies, concession fee, supplier margin) + 19 % VAT. Base fees are left out because both tariffs have them.
+
+| Household | kWh/year | Fixed tariff | Dynamic, no planning | Dynamic + our forecast | Dynamic, perfect knowledge |
+|---|---|---|---|---|---|
+| EV owner (12,000 km) | 5,160 | 1,806 € | 1,997 € | **1,863 €** | 1,851 € |
+| Heat-pump home | 7,425 | 2,599 € | 2,770 € | **2,701 €** | 2,695 € |
+| Flat | 2,219 | 777 € | 827 € | **801 €** | 800 € |
+
+What this shows:
+- **Planning pays off:** moving flexible usage to cheap hours saves the EV owner **134 € a year**, compared to charging right after work.
+- **The forecast is almost as good as knowing the future:** with perfect knowledge the EV owner would save only 12 € more.
+- **But in this test year, the fixed tariff was still cheaper.** Wholesale prices in autumn 2026 were very high (November average 239 EUR/MWh), so the dynamic tariff averaged about 36 ct/kWh even with planning. A dynamic tariff wins once the fixed tariff costs more than about 36 ct/kWh, or in years with lower wholesale prices.
 
 ## Run it yourself
 
@@ -75,37 +103,46 @@ cd energy-price-forecaster
 conda create -n energy python=3.12 -y && conda activate energy
 pip install -r requirements.txt
 
-python -m src.download    # SMARD + weather, ~5-10 min the first time, then only new data
-python -m src.analysis    # SQL + pandas analysis, charts in reports/
-python -m src.train       # train and compare models
-python -m src.predict     # tomorrow's prices in the terminal
-streamlit run app.py      # the app
+python -m src.download      # SMARD + weather: ~5-10 min the first time, then only new data
+python -m src.sql_queries   # step 2: SQL analysis -> reports/sql/
+python -m src.analysis      # extra charts -> reports/figures/
+python -m src.train         # step 3: train and compare models, errors by hour and season
+python -m src.households    # step 4: yearly savings for the 3 households
+python -m src.predict       # tomorrow's prices in the terminal
+streamlit run app.py        # step 5: the app
 ```
 
 ## Project structure
 
 ```
-├── app.py                 Streamlit app
+├── app.py                 Streamlit app (English / German)
+├── sql/
+│   └── price_patterns.sql the four analysis queries
 ├── src/
 │   ├── config.py          paths, SMARD series ids, settings
 │   ├── database.py        SQLite schema, view, read/write helpers
 │   ├── download.py        SMARD downloader (incremental)
 │   ├── weather.py         Open-Meteo weather forecasts
-│   ├── analysis.py        SQL + pandas analysis, charts
-│   ├── features.py        feature engineering, German holidays
-│   ├── train.py           model comparison and training
-│   └── predict.py         multi-day forecast, best time window
-├── reports/               findings.md + figures
+│   ├── sql_queries.py     builds the calendar table, runs the SQL file
+│   ├── analysis.py        more analysis and charts
+│   ├── features.py        lag, calendar, holiday and weather features
+│   ├── train.py           model comparison, error breakdown
+│   ├── households.py      household profiles and savings simulation
+│   └── predict.py         forecast for the next days, cheapest time window
+├── reports/               results (CSV, findings.md, figures)
 ├── data/                  SQLite database (not in git)
-└── models/                trained model (not in git)
+└── models/                trained model + test predictions (not in git)
 ```
 
-## Limitations and next steps
+## Limitations
 
-- Price spikes are still underestimated. Options: train on more winter data, add gas prices (they set the price when wind and sun are low), or a model that also forecasts its uncertainty (quantile regression).
-- Weather comes from 6 locations. A capacity-weighted average over all German wind and solar parks would be more accurate.
-- Wholesale prices only: a household bill adds grid fees and taxes, but dynamic tariffs follow the wholesale price hour by hour.
-- Next: a daily automatic update (GitHub Actions) and deployment on Streamlit Community Cloud.
+- **Price spikes are still hard.** On calm, dark winter days the price can go above 500 EUR/MWh. Such days are rare in the training data, so the model underestimates them.
+- **Autumn has the biggest errors** (MAE 28.6). Prices in autumn 2026 rose much higher than in earlier years, which the model had not seen before.
+- **Weather from 6 points.** A weighted average over all German wind and solar parks would be more accurate.
+- **No gas or CO2 prices.** When wind and sun are low, gas power plants set the price, so gas prices would probably help most.
+- **Household profiles are simplified.** One standard daily shape, an EV that only charges at home in the evening and at night, and a heat pump whose demand depends only on outside temperature. Real homes vary a lot.
+- **Tariff assumptions.** Grid fees differ by region, and some dynamic tariffs have a higher monthly fee. Results change with the fixed price you compare against.
+- **One test year.** The savings depend on the price level of that year.
 
 ---
-Data: Bundesnetzagentur | SMARD.de, licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Weather data by [Open-Meteo.com](https://open-meteo.com/), licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Data: Bundesnetzagentur | SMARD.de, licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Weather data by [Open-Meteo.com](https://open-meteo.com/), licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Tariff components: [BDEW Strompreisanalyse 2026](https://www.bdew.de/service/daten-und-grafiken/bdew-strompreisanalyse/).
