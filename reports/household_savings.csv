@@ -1,0 +1,4 @@
+key,profile,kwh_per_year,fixed_eur,dynamic_no_planning_eur,dynamic_smart_eur,dynamic_perfect_eur,smart_avg_ct_per_kwh,saving_vs_fixed_eur,saving_from_planning_eur
+ev,"EV owner (12,000 km/year)",5160,1806,1997,1863,1851,36.1,-57,134
+heat_pump,Heat-pump home,7425,2599,2770,2701,2695,36.4,-102,69
+flat,Flat with normal appliances,2219,777,827,801,800,36.1,-24,26
