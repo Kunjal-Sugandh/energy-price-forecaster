@@ -58,4 +58,5 @@ WEATHER_SERIES = ["wx_wind", "wx_sun", "wx_temp"]
 TIMEZONE = "Europe/Berlin"  # SMARD timestamps are UTC; we show German local time
 
 # --- Model -------------------------------------------------------------------
-TEST_DAYS = 90  # the last 90 days are kept aside to test the models honestly
+TEST_DAYS = 365  # the last year is kept aside to test the models honestly (covers all 4 seasons)
+TEST_PREDICTIONS_PATH = MODELS_DIR / "test_predictions.csv"  # used by src/households.py

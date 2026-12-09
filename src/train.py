@@ -28,7 +28,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from src.config import FIGURES_DIR, METRICS_PATH, MODEL_PATH, TEST_DAYS
+from src.config import FIGURES_DIR, METRICS_PATH, MODEL_PATH, REPORTS_DIR, TEST_DAYS, TEST_PREDICTIONS_PATH
 from src.database import get_connection, load_hourly
 from src.features import (
     CATEGORICAL_FEATURES,
@@ -118,6 +118,46 @@ def plot_test_period(test: pd.DataFrame, predictions: dict, best: str) -> None:
     fig.tight_layout(); fig.savefig(FIGURES_DIR / "forecast_vs_actual.png", dpi=120); plt.close(fig)
 
 
+SEASONS = {12: "Winter", 1: "Winter", 2: "Winter", 3: "Spring", 4: "Spring", 5: "Spring",
+           6: "Summer", 7: "Summer", 8: "Summer", 9: "Autumn", 10: "Autumn", 11: "Autumn"}
+
+
+def error_breakdown(test: pd.DataFrame, predictions: dict, models: list[str]) -> dict:
+    """MAE per hour of the day and per season, for the chosen models."""
+    errors = pd.DataFrame(
+        {name: np.abs(predictions[name] - test[TARGET].to_numpy()) for name in models},
+        index=test.index,
+    )
+    by_hour = errors.groupby(errors.index.hour).mean().round(1)
+    by_hour.index.name = "hour"
+    season = errors.index.month.map(SEASONS)
+    by_season = errors.groupby(season).mean().round(1)
+    by_season = by_season.reindex(["Winter", "Spring", "Summer", "Autumn"])
+    by_season.index.name = "season"
+    return {"by_hour": by_hour, "by_season": by_season}
+
+
+def plot_error_by_hour(by_hour: pd.DataFrame) -> None:
+    fig, ax = plt.subplots(figsize=(10, 4))
+    for name in by_hour.columns:
+        ax.plot(by_hour.index, by_hour[name], marker="o", label=name)
+    ax.set(title="Average forecast error by hour of day (test year)",
+           xlabel="Hour of day (German time)", ylabel="MAE (EUR/MWh)", xticks=range(24))
+    ax.legend(); ax.grid(alpha=0.3)
+    fig.tight_layout(); fig.savefig(FIGURES_DIR / "error_by_hour.png", dpi=120); plt.close(fig)
+
+
+def save_test_predictions(test: pd.DataFrame, predictions: dict, best: str) -> None:
+    """Keep the test-year forecasts: src/households.py uses them to simulate savings."""
+    frame = pd.DataFrame({
+        "actual": test[TARGET],
+        "forecast": predictions[best],
+        "baseline_last_week": predictions["Baseline: last week"],
+    }, index=test.index)
+    frame.index.name = "time"
+    frame.to_csv(TEST_PREDICTIONS_PATH)
+
+
 def run() -> None:
     data = build_dataset()
     if len(data) < 24 * 60:
@@ -147,6 +187,18 @@ def run() -> None:
     print(f"\nBest model: {best} -> retraining on all data and saving.")
     plot_test_period(test, predictions, best)
 
+    # where and when does the model make its biggest mistakes?
+    breakdown = error_breakdown(test, predictions, ["Baseline: last week", best])
+    print("\nMAE by season:")
+    print(breakdown["by_season"].to_string())
+    print("\nMAE by hour of day:")
+    print(breakdown["by_hour"].to_string())
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    breakdown["by_hour"].to_csv(REPORTS_DIR / "errors_by_hour.csv")
+    breakdown["by_season"].to_csv(REPORTS_DIR / "errors_by_season.csv")
+    plot_error_by_hour(breakdown["by_hour"])
+    save_test_predictions(test, predictions, best)
+
     final_model = make_models()[best]
     final_model.fit(data[FEATURES], data[TARGET])
 
@@ -162,6 +214,7 @@ def run() -> None:
         "test_days": TEST_DAYS,
         "test_period": [str(test.index.min().date()), str(test.index.max().date())],
         "results": results,
+        "mae_by_season": breakdown["by_season"].reset_index().to_dict(orient="records"),
     }, indent=2), encoding="utf-8")
     print(f"Saved model -> {MODEL_PATH}\nSaved metrics -> {METRICS_PATH}")
 
