@@ -1,5 +1,5 @@
-data/
-models/
+# data/energy.db and models/ ARE committed, so the online app works right away.
+data/*.db-journal
 __pycache__/
 .ipynb_checkpoints/
 .DS_Store

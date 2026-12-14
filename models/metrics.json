@@ -1,0 +1,67 @@
+{
+  "best_model": "Gradient boosting + weather",
+  "test_days": 365,
+  "test_period": [
+    "2025-12-10",
+    "2026-12-10"
+  ],
+  "results": [
+    {
+      "model": "Baseline: yesterday",
+      "MAE": 34.41,
+      "bias": -0.25,
+      "RMSE": 57.5,
+      "cheapest_hour_hit_rate": 0.723
+    },
+    {
+      "model": "Baseline: last week",
+      "MAE": 46.13,
+      "bias": -3.48,
+      "RMSE": 73.79,
+      "cheapest_hour_hit_rate": 0.74
+    },
+    {
+      "model": "Linear regression (prices only)",
+      "MAE": 31.49,
+      "bias": -1.25,
+      "RMSE": 49.23,
+      "cheapest_hour_hit_rate": 0.797
+    },
+    {
+      "model": "Linear regression + weather",
+      "MAE": 24.29,
+      "bias": -0.8,
+      "RMSE": 40.91,
+      "cheapest_hour_hit_rate": 0.811
+    },
+    {
+      "model": "Gradient boosting + weather",
+      "MAE": 21.8,
+      "bias": 1.63,
+      "RMSE": 37.46,
+      "cheapest_hour_hit_rate": 0.778
+    }
+  ],
+  "mae_by_season": [
+    {
+      "season": "Winter",
+      "Baseline: last week": 35.1,
+      "Gradient boosting + weather": 20.0
+    },
+    {
+      "season": "Spring",
+      "Baseline: last week": 42.6,
+      "Gradient boosting + weather": 19.7
+    },
+    {
+      "season": "Summer",
+      "Baseline: last week": 35.3,
+      "Gradient boosting + weather": 19.0
+    },
+    {
+      "season": "Autumn",
+      "Baseline: last week": 71.9,
+      "Gradient boosting + weather": 28.6
+    }
+  ]
+}
