@@ -1,7 +1,7 @@
 [project]
 name = "energy-price-forecaster"
 version = "1.0.0"
-description = "Forecasting German day-ahead electricity prices with SMARD.de data"
+description = "Strom-Timing: forecasting German day-ahead electricity prices and the cheapest hours for households"
 requires-python = ">=3.10"
 
 [tool.ruff]

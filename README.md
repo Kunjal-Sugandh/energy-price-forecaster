@@ -5,6 +5,10 @@ with a Streamlit app that shows the cheapest hours to use electricity tomorrow.
 
 The app is for households on a **dynamic electricity tariff**, where the price changes every hour with the exchange price. It shows tomorrow's prices, the cheapest hours, warns about negative prices, and estimates how much three typical households save by moving flexible usage (EV charging, washing, heat pump) to cheap hours. The app is available in English and German.
 
+![Strom-Timing app: tomorrow's cheapest hours](reports/figures/app_best_hours.png)
+
+![Households tab: yearly savings and tomorrow's plan](reports/figures/app_households.png)
+
 ## How it works
 
 ```
@@ -42,8 +46,8 @@ Open-Meteo weather ──► weather.py  ─┴─► SQLite  data/energy.db
 
 `python -m src.sql_queries` runs the four queries in `sql/price_patterns.sql` and saves them to `reports/sql/`.
 
-- The cheapest hour is **03:00** (84.5 EUR/MWh on average), the most expensive is **19:00** (144.0).
-- **Sundays** (70.9) are about 37 EUR/MWh cheaper than Wednesdays (108.5).
+- The cheapest hour is **03:00** (85.2 EUR/MWh on average), the most expensive is **19:00** (145.1).
+- **Sundays** (72.2) are about 37 EUR/MWh cheaper than Wednesdays (108.9).
 - Negative prices happen mostly from **April to September**, when there is a lot of solar power (e.g. 79 hours in July 2026, none in November).
 
 More charts and findings: [`reports/findings.md`](reports/findings.md).
@@ -143,6 +147,10 @@ streamlit run app.py        # step 5: the app
 - **Household profiles are simplified.** One standard daily shape, an EV that only charges at home in the evening and at night, and a heat pump whose demand depends only on outside temperature. Real homes vary a lot.
 - **Tariff assumptions.** Grid fees differ by region, and some dynamic tariffs have a higher monthly fee. Results change with the fixed price you compare against.
 - **One test year.** The savings depend on the price level of that year.
+
+## License
+
+Code: [MIT](LICENSE).
 
 ---
 Data: Bundesnetzagentur | SMARD.de, licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Weather data by [Open-Meteo.com](https://open-meteo.com/), licence [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Tariff components: [BDEW Strompreisanalyse 2026](https://www.bdew.de/service/daten-und-grafiken/bdew-strompreisanalyse/).

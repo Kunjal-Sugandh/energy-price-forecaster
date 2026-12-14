@@ -175,7 +175,7 @@ def write_findings(df, results) -> str:
     lines = [
         "# Findings (generated automatically by `python -m src.analysis`)",
         "",
-        f"Data: {df.index.min():%d.%m.%Y} to {df['price'].dropna().index.max():%d.%m.%Y}, "
+        f"Data: {df['price'].dropna().index.min():%d.%m.%Y} to {df['price'].dropna().index.max():%d.%m.%Y}, "
         f"{total_hours:,} hours of day-ahead prices (DE-LU).",
         "",
         "## 1. When is electricity cheapest?",
