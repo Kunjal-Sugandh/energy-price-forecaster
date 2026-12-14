@@ -3,6 +3,8 @@
 Forecasting German day-ahead electricity prices using SMARD.de data,
 with a Streamlit app that shows the cheapest hours to use electricity tomorrow.
 
+**🔗 Live app: [strom-timing.streamlit.app](https://strom-timing.streamlit.app/)**
+
 The app is for households on a **dynamic electricity tariff**, where the price changes every hour with the exchange price. It shows tomorrow's prices, the cheapest hours, warns about negative prices, and estimates how much three typical households save by moving flexible usage (EV charging, washing, heat pump) to cheap hours. The app is available in English and German.
 
 ![Strom-Timing app: tomorrow's cheapest hours](reports/figures/app_best_hours.png)
